@@ -647,6 +647,164 @@ PersistentKeepalive = 25
             self.assertNotEqual(res_symlink.returncode, 0, "ts_m_mynode_atomic_write must refuse symlink targets")
             self.assertEqual(victim.read_text(encoding="utf-8"), "do-not-overwrite\n")
 
+    def test_pre_tunnelsats_clears_legacy_and_run_mynode_app_cache_safely(self):
+        pre_script = REPO_ROOT / "mynode_app" / "tunnelsats" / "scripts" / "pre_tunnelsats.sh"
+        uninstall_script = REPO_ROOT / "mynode_app" / "tunnelsats" / "scripts" / "uninstall_tunnelsats.sh"
+        deploy_script = REPO_ROOT / "scripts" / "deploy_mynode.sh"
+
+        for script_path in (pre_script, uninstall_script, deploy_script):
+            text = script_path.read_text(encoding="utf-8")
+            self.assertIn("/tmp/app_cache.json", text, f"Missing legacy cache path in {script_path.name}")
+            self.assertIn("/run/mynode/app_cache.json", text, f"Missing myNode > v0.3.55 cache path in {script_path.name}")
+            self.assertIn('[ ! -L "$cache_file" ]', text, f"Missing symlink guard in {script_path.name}")
+        pre_text = pre_script.read_text(encoding="utf-8")
+        self.assertIn('\n        clear_mynode_app_caches ""\n', pre_text)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = pathlib.Path(tmp)
+
+            # 1. Both regular cache files exist -> both must be removed
+            root_both = tmp_path / "both"
+            (root_both / "tmp").mkdir(parents=True)
+            (root_both / "run" / "mynode").mkdir(parents=True)
+            legacy_cache = root_both / "tmp" / "app_cache.json"
+            new_cache = root_both / "run" / "mynode" / "app_cache.json"
+            legacy_cache.write_text('{"apps": []}\n', encoding="utf-8")
+            new_cache.write_text('{"apps": []}\n', encoding="utf-8")
+
+            res_both = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_both),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_both.returncode, 0, f"clear_mynode_app_caches failed: {res_both.stderr}")
+            self.assertFalse(legacy_cache.exists(), "Expected /tmp/app_cache.json to be removed")
+            self.assertFalse(new_cache.exists(), "Expected /run/mynode/app_cache.json to be removed")
+
+            # 2. Symlinked cache files -> skipped safely without touching symlinks or targets
+            root_links = tmp_path / "links"
+            (root_links / "tmp").mkdir(parents=True)
+            (root_links / "run" / "mynode").mkdir(parents=True)
+            victim_tmp = tmp_path / "victim_tmp.json"
+            victim_run = tmp_path / "victim_run.json"
+            victim_tmp.write_text("keep-tmp\n", encoding="utf-8")
+            victim_run.write_text("keep-run\n", encoding="utf-8")
+            link_tmp = root_links / "tmp" / "app_cache.json"
+            link_run = root_links / "run" / "mynode" / "app_cache.json"
+            link_tmp.symlink_to(victim_tmp)
+            link_run.symlink_to(victim_run)
+
+            res_links = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_links),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_links.returncode, 0, f"clear_mynode_app_caches failed on symlinks: {res_links.stderr}")
+            self.assertTrue(link_tmp.is_symlink(), "Expected symlink at /tmp/app_cache.json to be skipped")
+            self.assertTrue(link_run.is_symlink(), "Expected symlink at /run/mynode/app_cache.json to be skipped")
+            self.assertEqual(victim_tmp.read_text(encoding="utf-8"), "keep-tmp\n")
+            self.assertEqual(victim_run.read_text(encoding="utf-8"), "keep-run\n")
+
+            # 2b. Dangling symlinks -> skipped safely with exit code 0
+            root_dangling = tmp_path / "dangling"
+            (root_dangling / "tmp").mkdir(parents=True)
+            (root_dangling / "run" / "mynode").mkdir(parents=True)
+            dangling_tmp = root_dangling / "tmp" / "app_cache.json"
+            dangling_run = root_dangling / "run" / "mynode" / "app_cache.json"
+            dangling_tmp.symlink_to(tmp_path / "does_not_exist_1")
+            dangling_run.symlink_to(tmp_path / "does_not_exist_2")
+
+            res_dangling = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_dangling),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dangling.returncode, 0, f"clear_mynode_app_caches failed on dangling symlinks: {res_dangling.stderr}")
+            self.assertTrue(dangling_tmp.is_symlink(), "Expected dangling symlink at /tmp/app_cache.json to be skipped")
+            self.assertTrue(dangling_run.is_symlink(), "Expected dangling symlink at /run/mynode/app_cache.json to be skipped")
+
+            # 3. Symlinked parent directory /run/mynode -> victim file inside target dir must survive
+            root_dirlink = tmp_path / "dirlink"
+            (root_dirlink / "tmp").mkdir(parents=True)
+            (root_dirlink / "run").mkdir(parents=True)
+            victim_dir = tmp_path / "victim_dir"
+            victim_dir.mkdir()
+            victim_file = victim_dir / "app_cache.json"
+            victim_file.write_text("keep-dir-target\n", encoding="utf-8")
+            (root_dirlink / "run" / "mynode").symlink_to(victim_dir)
+
+            res_dirlink = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_dirlink),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_dirlink.returncode, 0, f"clear_mynode_app_caches failed on symlinked dir: {res_dirlink.stderr}")
+            self.assertTrue(victim_file.is_file(), "Must not delete files through a symlinked /run/mynode directory")
+            self.assertEqual(victim_file.read_text(encoding="utf-8"), "keep-dir-target\n")
+
+            # 4. Only /run/mynode/app_cache.json exists (myNode > v0.3.55) or neither exists -> exits 0
+            root_only_new = tmp_path / "only_new"
+            (root_only_new / "run" / "mynode").mkdir(parents=True)
+            only_new = root_only_new / "run" / "mynode" / "app_cache.json"
+            only_new.write_text('{"apps": []}\n', encoding="utf-8")
+            res_only_new = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_only_new),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_only_new.returncode, 0, res_only_new.stderr)
+            self.assertFalse(only_new.exists())
+
+            # Second call when neither exists must also succeed cleanly
+            res_empty = subprocess.run(
+                [
+                    "/bin/bash",
+                    "-c",
+                    'set -euo pipefail; source "$1"; clear_mynode_app_caches "$2"',
+                    "_",
+                    str(pre_script),
+                    str(root_only_new),
+                ],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(res_empty.returncode, 0, res_empty.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()
