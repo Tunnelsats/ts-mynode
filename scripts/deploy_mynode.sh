@@ -51,7 +51,7 @@ rsync -a --delete "${STAGE_DIR}/src/" "$INSTALL_DIR/"
 chown -hR tunnelsats:tunnelsats "$INSTALL_DIR"
 rm -rf "$STAGE_DIR"
 
-APP_VER=$(jq -r '.latest_version // "v1.0.1"' "$DST/tunnelsats.json" 2>/dev/null || echo "v1.0.1")
+APP_VER=$(jq -r '.latest_version // "v1.0.2"' "$DST/tunnelsats.json" 2>/dev/null || echo "v1.0.2")
 if id -u bitcoin >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
     runuser -u bitcoin -g bitcoin -- bash -c '
         set -euo pipefail
@@ -64,7 +64,13 @@ if id -u bitcoin >/dev/null 2>&1 && command -v runuser >/dev/null 2>&1; then
         touch /home/bitcoin/.mynode/install_tunnelsats
     ' _ "$APP_VER"
 fi
-rm -f /tmp/app_cache.json /etc/sudoers.d/tunnelsats-reconcile
+for cache_file in /tmp/app_cache.json /run/mynode/app_cache.json; do
+    cache_dir="$(dirname "$cache_file")"
+    if [ ! -L "$cache_dir" ] && [ -d "$cache_dir" ] && [ ! -L "$cache_file" ] && [ -f "$cache_file" ]; then
+        rm -f "$cache_file"
+    fi
+done
+rm -f /etc/sudoers.d/tunnelsats-reconcile
 
 cp -f "$DST/tunnelsats.service" /etc/systemd/system/tunnelsats.service
 systemctl daemon-reload
