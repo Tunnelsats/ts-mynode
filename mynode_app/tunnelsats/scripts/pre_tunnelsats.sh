@@ -111,7 +111,7 @@ with os.fdopen(fd, "w", encoding="utf-8") as f:
 os.replace(tmp, target)
 PY
         fi
-        clear_mynode_app_caches
+        clear_mynode_app_caches ""
     fi
 }
 

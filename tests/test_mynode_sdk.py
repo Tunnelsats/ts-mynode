@@ -658,7 +658,7 @@ PersistentKeepalive = 25
             self.assertIn("/run/mynode/app_cache.json", text, f"Missing myNode > v0.3.55 cache path in {script_path.name}")
             self.assertIn('[ ! -L "$cache_file" ]', text, f"Missing symlink guard in {script_path.name}")
         pre_text = pre_script.read_text(encoding="utf-8")
-        self.assertIn("\n        clear_mynode_app_caches\n", pre_text)
+        self.assertIn('\n        clear_mynode_app_caches ""\n', pre_text)
 
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = pathlib.Path(tmp)
